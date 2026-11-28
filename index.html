@@ -19,13 +19,13 @@
       <p class="muted">Личное пространство. Доступ только для владельца.</p>
 
       <div id="authFields">
-        <input id="email" type="email" placeholder="Email" autocomplete="username" required>
+        <input type="text" name="username" value="owner" autocomplete="username" hidden>
         <input id="password" type="password" placeholder="Пароль" autocomplete="current-password" required>
-        <button class="btn primary wide" type="submit">Войти</button>
+        <button class="btn primary wide" type="submit" id="loginBtn">Войти</button>
       </div>
 
       <div id="demoBox" class="hidden">
-        <p class="notice">Supabase ещё не подключён, поэтому сайт работает в демо-режиме: файлы хранятся только в этом браузере.</p>
+        <p class="notice">Облако ещё не подключено, поэтому сайт работает в демо-режиме: файлы хранятся только в этом браузере.</p>
         <button class="btn primary wide" type="button" id="demoBtn">Войти в демо-режим</button>
       </div>
 
@@ -79,6 +79,7 @@
   <!-- Помощник -->
   <a id="assistant" class="fab hidden" target="_blank" rel="noopener">✦ Спросить Claude</a>
 
+  <div id="uploads" class="uploads hidden"></div>
   <div id="toast" class="toast hidden"></div>
   <div id="dropHint" class="drop-hint hidden">Отпустите файлы, чтобы загрузить</div>
 

@@ -147,16 +147,62 @@ async function api(path, body) {
   return data;
 }
 
-function xhrPut(url, blob, type, onProgress) {
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Отправка куска данных в Worker с индикатором прогресса
+function xhrWorker(path, blob, type, onProgress) {
   return new Promise((res, rej) => {
     const x = new XMLHttpRequest();
-    x.open('PUT', url);
-    if (type) x.setRequestHeader('Content-Type', type);
+    x.open('PUT', WORKER + path);
+    x.setRequestHeader('Authorization', 'Bearer ' + S.token);
+    x.setRequestHeader('Content-Type', type || 'application/octet-stream');
     if (onProgress) x.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(e.loaded / e.total); };
-    x.onload = () => (x.status >= 200 && x.status < 300 ? res() : rej(new Error('Хранилище отклонило файл (код ' + x.status + ')')));
-    x.onerror = () => rej(new Error('Загрузка не удалась. Частая причина: не настроены правила CORS у бакета Backblaze'));
+    x.onload = () => {
+      let data = {};
+      try { data = JSON.parse(x.responseText); } catch (e) { /* ответ без тела */ }
+      if (x.status >= 200 && x.status < 300) return res(data);
+      if (x.status === 401) { logoutLocal(); return rej(new Error('Нужно войти заново')); }
+      const err = new Error(data.message || (data.error === 'quota' ? 'Не хватает места в хранилище' : 'Ошибка ' + x.status));
+      err.code = data.error;
+      err.status = x.status;
+      return rej(err);
+    };
+    x.onerror = () => rej(new Error('Загрузка не удалась. Проверьте интернет и повторите'));
     x.send(blob);
   });
+}
+
+const PART_SIZE = 50 * 1024 * 1024;   // большие файлы грузим частями по 50 МБ
+const SINGLE_MAX = 90 * 1024 * 1024;  // всё, что меньше, уходит одним запросом
+
+async function cloudUpload(key, blob, type, onProgress) {
+  const q = encodeURIComponent(key);
+  if (blob.size <= SINGLE_MAX) {
+    await xhrWorker('/put?key=' + q, blob, type, onProgress);
+    return;
+  }
+  const { uploadId } = await api('/mp/start', { key, size: blob.size, type });
+  const parts = [];
+  try {
+    for (let n = 1, off = 0; off < blob.size; n++, off += PART_SIZE) {
+      const chunk = blob.slice(off, off + PART_SIZE);
+      for (let tries = 1; ; tries++) {
+        try {
+          const r = await xhrWorker(`/mp/part?key=${q}&uploadId=${encodeURIComponent(uploadId)}&n=${n}`, chunk, 'application/octet-stream',
+            onProgress ? (p) => onProgress((off + p * chunk.size) / blob.size) : undefined);
+          parts.push({ n, etag: r.etag });
+          break;
+        } catch (e) {
+          if (tries >= 3 || e.status === 401 || e.code === 'quota') throw e;
+          await sleep(1000 * tries);
+        }
+      }
+    }
+    await api('/mp/finish', { key, uploadId, parts });
+  } catch (e) {
+    api('/mp/abort', { key, uploadId }).catch(() => { /* незавершённые части уберёт Backblaze сам */ });
+    throw e;
+  }
 }
 
 const URL_TTL_MS = 5.5 * 3600 * 1000;
@@ -245,8 +291,7 @@ const CloudBackend = {
     return items;
   },
   async put(rec, blob, onProgress) {
-    const { url } = await api('/upload-url', { key: rec.key, size: blob.size });
-    await xhrPut(url, blob, rec.type || guessType(rec.name), onProgress);
+    await cloudUpload(rec.key, blob, rec.type || guessType(rec.name), onProgress);
     rec.size = blob.size;
     S.urlCache.delete(rec.key);
   },
@@ -259,9 +304,8 @@ const CloudBackend = {
   },
   async url(f) { return (await getUrls([f.key]))[f.key]; },
   async text(f) {
-    const r = await fetch(await CloudBackend.url(f), { cache: 'no-store' });
-    if (!r.ok) throw new Error('Не удалось открыть файл (код ' + r.status + ')');
-    return r.text();
+    const r = await api('/read?key=' + encodeURIComponent(f.key));
+    return r.text;
   },
 };
 
@@ -303,8 +347,7 @@ async function addThumb(rec, file) {
   const tb = await makeThumb(file, rec.kind);
   if (!tb) return;
   try {
-    const { url } = await api('/upload-url', { key: thumbKey(rec), size: tb.size });
-    await xhrPut(url, tb, 'image/jpeg');
+    await cloudUpload(thumbKey(rec), tb, 'image/jpeg');
     rec.thumb = true;
     rec.thumbSize = tb.size;
     S.thumbBytes += tb.size;
